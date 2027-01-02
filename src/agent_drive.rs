@@ -78,6 +78,7 @@ impl DriveCounts {
         }
         self.total += 1;
     }
+    #[allow(dead_code)] // used by tests; available to the UI summary
     pub fn sum(&self) -> usize {
         self.working + self.waiting + self.stale + self.off + self.unknown
     }
@@ -692,10 +693,8 @@ pub fn tail_lines(path: &Path, want: usize, raw_bytes: u64) -> Vec<String> {
         return Vec::new();
     };
     let size = meta.len();
-    if size > raw_bytes {
-        if file.seek(SeekFrom::Start(size - raw_bytes)).is_err() {
-            return Vec::new();
-        }
+    if size > raw_bytes && file.seek(SeekFrom::Start(size - raw_bytes)).is_err() {
+        return Vec::new();
     }
     let mut buf = Vec::new();
     if file.read_to_end(&mut buf).is_err() {
@@ -1237,16 +1236,18 @@ mod tests {
             .single()
             .unwrap()
             .timestamp_millis();
-        let mut view = AgentView::default();
-        view.agents = vec![
-            row("Zed", "chat", "flock", "waiting", "idle", "20:20"),
-            row("Buffy", "chat", "ASUS", "working", "turn running", "20:29"),
-            row("Same", "chat", "ASUS", "waiting", "idle", "-"),
-            row("Same", "chat", "ASUS", "waiting", "idle", "-"),
-            row("j-21", "lane", "ASUS", "working", "stale", "12-20"),
-            row("Kiro CLI", "cli", "ASUS", "unknown", "-", "-"),
-            row("Deep chat", "chat", "ASUS", "waiting", "idle", "20:20"),
-        ];
+        let view = AgentView {
+            agents: vec![
+                row("Zed", "chat", "flock", "waiting", "idle", "20:20"),
+                row("Buffy", "chat", "ASUS", "working", "turn running", "20:29"),
+                row("Same", "chat", "ASUS", "waiting", "idle", "-"),
+                row("Same", "chat", "ASUS", "waiting", "idle", "-"),
+                row("j-21", "lane", "ASUS", "working", "stale", "12-20"),
+                row("Kiro CLI", "cli", "ASUS", "unknown", "-", "-"),
+                row("Deep chat", "chat", "ASUS", "waiting", "idle", "20:20"),
+            ],
+            ..Default::default()
+        };
         let mut ll = LastLines::new();
         ll.insert(
             ("lane".to_string(), "j-21".to_string()),
@@ -1304,8 +1305,10 @@ mod tests {
         assert_eq!(buffy.state, Bucket::Working);
         assert!(buffy.last_line.is_none());
         // all-unknown view is not an observation of zero
-        let mut empty = AgentView::default();
-        empty.agents = vec![row("Kiro CLI", "cli", "ASUS", "unknown", "-", "-")];
+        let empty = AgentView {
+            agents: vec![row("Kiro CLI", "cli", "ASUS", "unknown", "-", "-")],
+            ..Default::default()
+        };
         assert!(!build_agents(&empty, &ll, now).known);
     }
 

@@ -3,7 +3,7 @@
 //! calls. All times are UTC milliseconds since the epoch, so a DST change only
 //! moves the wall clock; elapsed minutes stay exact.
 
-use crate::finish::events::{CoverageQuality, Event, EventKind, DAY_MS};
+use crate::finish::events::{CoverageQuality, DAY_MS, Event, EventKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const HOUR_MS: i64 = 3_600_000;
@@ -21,7 +21,9 @@ impl std::fmt::Display for MetricsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingSpan => write!(f, "a work event has no span"),
-            Self::NegativeSpan { pc, span_ms } => write!(f, "negative span refused on {pc} ({span_ms} ms)"),
+            Self::NegativeSpan { pc, span_ms } => {
+                write!(f, "negative span refused on {pc} ({span_ms} ms)")
+            }
         }
     }
 }
@@ -52,7 +54,10 @@ pub fn spans_from_events(events: &[Event]) -> Result<Vec<Span>, MetricsError> {
         }
         let span_ms = ev.span_ms.ok_or(MetricsError::MissingSpan)?;
         if span_ms < 0 {
-            return Err(MetricsError::NegativeSpan { pc: ev.pc.clone(), span_ms });
+            return Err(MetricsError::NegativeSpan {
+                pc: ev.pc.clone(),
+                span_ms,
+            });
         }
         if span_ms == 0 {
             continue;
@@ -82,7 +87,10 @@ impl Span {
                 .project
                 .as_ref()
                 .is_none_or(|v| self.project.as_deref() == Some(v.as_str()))
-            && filter.agent.as_ref().is_none_or(|v| self.agent.as_deref() == Some(v.as_str()))
+            && filter
+                .agent
+                .as_ref()
+                .is_none_or(|v| self.agent.as_deref() == Some(v.as_str()))
     }
 }
 
@@ -94,7 +102,11 @@ pub fn clip(spans: &[Span], from: i64, to: i64) -> Vec<Span> {
         let start = span.start.max(from);
         let end = span.end.min(to);
         if end > start {
-            out.push(Span { start, end, ..span.clone() });
+            out.push(Span {
+                start,
+                end,
+                ..span.clone()
+            });
         }
     }
     out
@@ -139,7 +151,11 @@ pub struct WorkTimeReport {
 /// across the distinct active projects (and agents), and the rest stays in
 /// `unassigned_ms`.
 pub fn work_time(spans: &[Span], from: i64, to: i64, filter: &Filter) -> WorkTimeReport {
-    let filtered: Vec<Span> = spans.iter().filter(|s| s.matches(filter)).cloned().collect();
+    let filtered: Vec<Span> = spans
+        .iter()
+        .filter(|s| s.matches(filter))
+        .cloned()
+        .collect();
     let clipped = clip(&filtered, from, to);
     let mut by_pc: BTreeMap<String, Vec<Span>> = BTreeMap::new();
     for span in clipped {
@@ -171,7 +187,10 @@ pub fn work_time(spans: &[Span], from: i64, to: i64, filter: &Filter) -> WorkTim
             if b <= a {
                 continue;
             }
-            let active: Vec<&Span> = pc_spans.iter().filter(|s| s.start <= a && s.end >= b).collect();
+            let active: Vec<&Span> = pc_spans
+                .iter()
+                .filter(|s| s.start <= a && s.end >= b)
+                .collect();
             if active.is_empty() {
                 continue;
             }
@@ -183,7 +202,8 @@ pub fn work_time(spans: &[Span], from: i64, to: i64, filter: &Filter) -> WorkTim
             } else {
                 split_evenly(d, project_set.into_iter(), &mut project_ms);
             }
-            let agent_set: BTreeSet<&str> = active.iter().filter_map(|s| s.agent.as_deref()).collect();
+            let agent_set: BTreeSet<&str> =
+                active.iter().filter_map(|s| s.agent.as_deref()).collect();
             if !agent_set.is_empty() {
                 split_evenly(d, agent_set.into_iter(), &mut agent_ms);
             }
@@ -238,7 +258,10 @@ pub fn outcomes(events: &[Event], from: i64, to: i64) -> OutcomeSummary {
         }
         match ev.kind {
             EventKind::Accepted => {
-                let revision = ev.outcome_id.clone().unwrap_or_else(|| format!("{}#{}", ev.origin, ev.sequence));
+                let revision = ev
+                    .outcome_id
+                    .clone()
+                    .unwrap_or_else(|| format!("{}#{}", ev.origin, ev.sequence));
                 let group = ev.ticket.clone().unwrap_or_else(|| revision.clone());
                 groups.insert(group);
                 revisions.insert(revision);
@@ -287,7 +310,10 @@ pub fn trend(spans: &[Span], from: i64, to: i64, bucket: Bucket) -> Vec<TrendBar
         let clipped = clip(spans, start.max(from), end);
         let mut by_pc: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
         for s in &clipped {
-            by_pc.entry(s.pc.clone()).or_default().push((s.start, s.end));
+            by_pc
+                .entry(s.pc.clone())
+                .or_default()
+                .push((s.start, s.end));
         }
         let per_pc: Vec<(String, i64)> = by_pc
             .into_iter()
@@ -295,7 +321,12 @@ pub fn trend(spans: &[Span], from: i64, to: i64, bucket: Bucket) -> Vec<TrendBar
             .filter(|(_, ms)| *ms > 0)
             .collect();
         let total_ms: i64 = per_pc.iter().map(|(_, ms)| *ms).sum();
-        bars.push(TrendBar { start, end, total_ms, per_pc });
+        bars.push(TrendBar {
+            start,
+            end,
+            total_ms,
+            per_pc,
+        });
         start += step;
     }
     bars
@@ -355,7 +386,9 @@ pub fn coverage(
         let mut verified: Vec<(i64, i64)> = Vec::new();
         for ev in pc_events {
             if ev.kind == EventKind::Work {
-                let Some(span) = ev.span_ms.filter(|s| *s > 0) else { continue };
+                let Some(span) = ev.span_ms.filter(|s| *s > 0) else {
+                    continue;
+                };
                 let start = ev.occurred_at.max(from);
                 let end = (ev.occurred_at + span).min(to);
                 if end > start {
@@ -456,9 +489,21 @@ pub struct ReviewWindow {
 /// known window up to now.
 pub fn since_last_review(last_review_ms: Option<i64>, now_ms: i64) -> ReviewWindow {
     match last_review_ms {
-        Some(at) if at < now_ms => ReviewWindow { from: at, to: now_ms, first_review: false },
-        Some(_) => ReviewWindow { from: now_ms, to: now_ms, first_review: false },
-        None => ReviewWindow { from: 0, to: now_ms, first_review: true },
+        Some(at) if at < now_ms => ReviewWindow {
+            from: at,
+            to: now_ms,
+            first_review: false,
+        },
+        Some(_) => ReviewWindow {
+            from: now_ms,
+            to: now_ms,
+            first_review: false,
+        },
+        None => ReviewWindow {
+            from: 0,
+            to: now_ms,
+            first_review: true,
+        },
     }
 }
 
@@ -490,7 +535,9 @@ mod tests {
     use chrono::DateTime;
 
     fn ms(text: &str) -> i64 {
-        DateTime::parse_from_rfc3339(text).unwrap().timestamp_millis()
+        DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .timestamp_millis()
     }
 
     #[test]
@@ -514,7 +561,12 @@ mod tests {
         assert_eq!(project["P2"], 30 * MINUTE_MS, "A 30");
         assert_eq!(report.unassigned_ms, 0);
         // B's missing time stays unobserved (unknown), never zero work.
-        let cov = coverage(&events, (at(1, 0), at(2, 0)), &["A".into(), "B".into()], &[]);
+        let cov = coverage(
+            &events,
+            (at(1, 0), at(2, 0)),
+            &["A".into(), "B".into()],
+            &[],
+        );
         let b = cov.iter().find(|c| c.pc == "B").unwrap();
         assert_eq!(b.observed_ms, 20 * MINUTE_MS);
         assert_eq!(b.unobserved_ms, 40 * MINUTE_MS);
@@ -576,8 +628,14 @@ mod tests {
         other.project = Some("P2".into());
         let events = vec![a1, a1_dup, a2, other];
         let summary = outcomes(&events, start, start + HOUR_MS);
-        assert_eq!(summary.accepted_outcomes, 2, "t1 and t2, one outcome per ticket");
-        assert_eq!(summary.accepted_revisions, 3, "t1 has two revisions, both visible");
+        assert_eq!(
+            summary.accepted_outcomes, 2,
+            "t1 and t2, one outcome per ticket"
+        );
+        assert_eq!(
+            summary.accepted_revisions, 3,
+            "t1 has two revisions, both visible"
+        );
         // Doubling every event (replay) does not inflate the totals.
         let mut doubled = events.clone();
         doubled.extend(events.clone());
@@ -599,7 +657,10 @@ mod tests {
         assert_eq!(bars[0].total_ms, 20 * MINUTE_MS, "23:40-24:00");
         assert_eq!(bars[1].total_ms, 20 * MINUTE_MS, "00:00-00:20");
         let summary = outcomes(&events, day, day + 2 * DAY_MS);
-        assert_eq!(summary.accepted_outcomes, 1, "one completion across midnight");
+        assert_eq!(
+            summary.accepted_outcomes, 1,
+            "one completion across midnight"
+        );
         // The same job clipped to each single day window still lands in both.
         let first = work_time(&spans, day, day + DAY_MS, &Filter::default());
         let second = work_time(&spans, day + DAY_MS, day + 2 * DAY_MS, &Filter::default());
@@ -639,7 +700,11 @@ mod tests {
         assert_eq!(previous_window(from, to), (0, 10_000));
         // Empty trend still returns bars with zero coverage, not missing rows.
         let bars = trend(&[], from, to, Bucket::Hour);
-        assert_eq!(bars.len(), 1, "10s window inside the 0:00-1:00 UTC hour bucket");
+        assert_eq!(
+            bars.len(),
+            1,
+            "10s window inside the 0:00-1:00 UTC hour bucket"
+        );
         assert_eq!((bars[0].start, bars[0].end), (0, to));
         assert!(bars.iter().all(|b| b.total_ms == 0 && b.per_pc.is_empty()));
     }
@@ -701,7 +766,11 @@ mod tests {
         assert_eq!(report.window.from, at(60));
         assert_eq!(report.window.to, at(120));
         assert_eq!(report.outcomes.accepted_outcomes, 1, "only t2 after review");
-        assert_eq!(report.work.total_ms, 30 * MINUTE_MS, "only the work after the cursor");
+        assert_eq!(
+            report.work.total_ms,
+            30 * MINUTE_MS,
+            "only the work after the cursor"
+        );
         let first = review_report(&events, &spans, None, at(120));
         assert!(first.window.first_review);
         assert_eq!(first.outcomes.accepted_outcomes, 2);
@@ -715,11 +784,35 @@ mod tests {
         let mut b = fx::work("B", "P2", t0, 30, CoverageQuality::Observed);
         b.agent = Some("astra".into());
         let spans = spans_from_events(&[a, b]).unwrap();
-        let only_p2 = work_time(&spans, t0, t0 + HOUR_MS, &Filter { project: Some("P2".into()), ..Filter::default() });
+        let only_p2 = work_time(
+            &spans,
+            t0,
+            t0 + HOUR_MS,
+            &Filter {
+                project: Some("P2".into()),
+                ..Filter::default()
+            },
+        );
         assert_eq!(only_p2.total_ms, 30 * MINUTE_MS);
-        let only_agent = work_time(&spans, t0, t0 + HOUR_MS, &Filter { agent: Some("buffy".into()), ..Filter::default() });
+        let only_agent = work_time(
+            &spans,
+            t0,
+            t0 + HOUR_MS,
+            &Filter {
+                agent: Some("buffy".into()),
+                ..Filter::default()
+            },
+        );
         assert_eq!(only_agent.total_ms, 60 * MINUTE_MS);
-        let only_pc = work_time(&spans, t0, t0 + HOUR_MS, &Filter { pc: Some("A".into()), ..Filter::default() });
+        let only_pc = work_time(
+            &spans,
+            t0,
+            t0 + HOUR_MS,
+            &Filter {
+                pc: Some("A".into()),
+                ..Filter::default()
+            },
+        );
         assert_eq!(only_pc.per_pc.len(), 1);
         assert_eq!(only_pc.per_pc[0].0, "A");
     }

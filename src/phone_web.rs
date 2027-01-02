@@ -26,6 +26,7 @@ pub const DEFAULT_PORT: u16 = 8792;
 /// One command line, no more.
 const MAX_CMD_BYTES: usize = 512;
 const FIREWALL_RULE: &str = "BuffDeck Phone Web";
+#[cfg_attr(not(windows), allow(dead_code))]
 const FIREWALL_BLOCK_RULE: &str = "BuffDeck Phone Web Block";
 
 /// Running phone web door: the ready link for the PC and its bound address.

@@ -6,6 +6,8 @@
 //! opens a port or writes outside a journal path the caller gives. Existing
 //! dashboard schema 1 stays unchanged.
 
+#![allow(dead_code)] // waves D and E1 are compiled ahead of their app wiring
+
 pub mod events;
 pub mod metrics;
 pub mod placement;

@@ -31,7 +31,13 @@ fn base(origin: &str, sequence: u64, pc: &str, kind: EventKind, occurred_at: i64
 }
 
 /// One work span event on a PC for a project, `minutes` long.
-pub fn work(pc: &str, project: &str, start_ms: i64, minutes: i64, coverage: CoverageQuality) -> Event {
+pub fn work(
+    pc: &str,
+    project: &str,
+    start_ms: i64,
+    minutes: i64,
+    coverage: CoverageQuality,
+) -> Event {
     let mut e = base(pc, 1, pc, EventKind::Work, start_ms);
     e.project = Some(project.into());
     e.span_ms = Some(minutes * MIN);
@@ -41,7 +47,14 @@ pub fn work(pc: &str, project: &str, start_ms: i64, minutes: i64, coverage: Cove
 }
 
 /// One accepted outcome event (ticket + revision).
-pub fn accepted(origin: &str, sequence: u64, pc: &str, occurred_ms: i64, outcome_id: &str, ticket: &str) -> Event {
+pub fn accepted(
+    origin: &str,
+    sequence: u64,
+    pc: &str,
+    occurred_ms: i64,
+    outcome_id: &str,
+    ticket: &str,
+) -> Event {
     let mut e = base(origin, sequence, pc, EventKind::Accepted, occurred_ms);
     e.outcome_id = Some(outcome_id.into());
     e.ticket = Some(ticket.into());
@@ -64,7 +77,13 @@ fn renumber(events: &mut [Event]) {
 pub fn single_pc() -> Vec<Event> {
     let mut events = vec![
         work("asus", "buffdeck", BASE_MS, 60, CoverageQuality::Verified),
-        work("asus", "flock", BASE_MS + 60 * MIN, 30, CoverageQuality::Verified),
+        work(
+            "asus",
+            "flock",
+            BASE_MS + 60 * MIN,
+            30,
+            CoverageQuality::Verified,
+        ),
         accepted("asus", 3, "asus", BASE_MS + 90 * MIN, "t1@r1", "t1"),
     ];
     renumber(&mut events);
@@ -75,8 +94,20 @@ pub fn single_pc() -> Vec<Event> {
 pub fn three_pc() -> Vec<Event> {
     let mut events = vec![
         work("asus", "buffdeck", BASE_MS, 45, CoverageQuality::Verified),
-        work("aw", "flock", BASE_MS + 10 * MIN, 30, CoverageQuality::Verified),
-        work("legion", "buffdeck", BASE_MS + 20 * MIN, 25, CoverageQuality::Observed),
+        work(
+            "aw",
+            "flock",
+            BASE_MS + 10 * MIN,
+            30,
+            CoverageQuality::Verified,
+        ),
+        work(
+            "legion",
+            "buffdeck",
+            BASE_MS + 20 * MIN,
+            25,
+            CoverageQuality::Observed,
+        ),
         accepted("asus", 2, "asus", BASE_MS + 50 * MIN, "t1@r1", "t1"),
         accepted("aw", 1, "aw", BASE_MS + 40 * MIN, "t2@r1", "t2"),
         accepted("legion", 1, "legion", BASE_MS + 45 * MIN, "t3@r1", "t3"),
@@ -86,7 +117,9 @@ pub fn three_pc() -> Vec<Event> {
 }
 
 /// Offline scenario: AW goes offline for 20 minutes inside the window.
-pub fn offline_scenario() -> (Vec<Event>, Vec<(String, (i64, i64))>) {
+pub type OfflineScenario = (Vec<Event>, Vec<(String, (i64, i64))>);
+
+pub fn offline_scenario() -> OfflineScenario {
     let mut events = vec![
         work("asus", "buffdeck", BASE_MS, 60, CoverageQuality::Verified),
         work("aw", "flock", BASE_MS, 10, CoverageQuality::Observed),
@@ -106,13 +139,38 @@ pub fn no_consent_scenario() -> Vec<Event> {
 /// Quota scenario: one valid 3-sample burn and one invalid 2-sample period.
 pub fn quota_scenario() -> (Vec<QuotaSample>, Vec<QuotaSample>) {
     let good = vec![
-        QuotaSample { at_ms: BASE_MS, used_units: 10.0, allowance_units: Some(150.0), period_id: "2027-01-15".into() },
-        QuotaSample { at_ms: BASE_MS + 60 * MIN, used_units: 20.0, allowance_units: Some(150.0), period_id: "2027-01-15".into() },
-        QuotaSample { at_ms: BASE_MS + 120 * MIN, used_units: 30.0, allowance_units: Some(150.0), period_id: "2027-01-15".into() },
+        QuotaSample {
+            at_ms: BASE_MS,
+            used_units: 10.0,
+            allowance_units: Some(150.0),
+            period_id: "2027-01-15".into(),
+        },
+        QuotaSample {
+            at_ms: BASE_MS + 60 * MIN,
+            used_units: 20.0,
+            allowance_units: Some(150.0),
+            period_id: "2027-01-15".into(),
+        },
+        QuotaSample {
+            at_ms: BASE_MS + 120 * MIN,
+            used_units: 30.0,
+            allowance_units: Some(150.0),
+            period_id: "2027-01-15".into(),
+        },
     ];
     let short = vec![
-        QuotaSample { at_ms: BASE_MS, used_units: 5.0, allowance_units: Some(100.0), period_id: "2027-01-16".into() },
-        QuotaSample { at_ms: BASE_MS + 60 * MIN, used_units: 15.0, allowance_units: Some(100.0), period_id: "2027-01-16".into() },
+        QuotaSample {
+            at_ms: BASE_MS,
+            used_units: 5.0,
+            allowance_units: Some(100.0),
+            period_id: "2027-01-16".into(),
+        },
+        QuotaSample {
+            at_ms: BASE_MS + 60 * MIN,
+            used_units: 15.0,
+            allowance_units: Some(100.0),
+            period_id: "2027-01-16".into(),
+        },
     ];
     (good, short)
 }
@@ -125,7 +183,12 @@ pub fn review_mismatch_scenario() -> Vec<Event> {
     reported2.ticket = Some("t9".into());
     let mut reopened = base("asus", 4, "asus", EventKind::Reopened, BASE_MS + 42 * MIN);
     reopened.ticket = Some("t9".into());
-    let mut events = vec![accepted("asus", 1, "asus", BASE_MS + 20 * MIN, "t9@r1", "t9"), reported1, reported2, reopened];
+    let mut events = vec![
+        accepted("asus", 1, "asus", BASE_MS + 20 * MIN, "t9@r1", "t9"),
+        reported1,
+        reported2,
+        reopened,
+    ];
     renumber(&mut events);
     events
 }
@@ -156,7 +219,9 @@ pub fn replay_scenario() -> Vec<Event> {
 mod tests {
     use super::*;
     use crate::finish::events::{Journal, RecordOutcome, redact_summary};
-    use crate::finish::metrics::{Filter, coverage, forecast_depletion, outcomes, spans_from_events, trend, work_time, Bucket};
+    use crate::finish::metrics::{
+        Bucket, Filter, coverage, forecast_depletion, outcomes, spans_from_events, trend, work_time,
+    };
 
     const WINDOW: i64 = 120 * MIN;
 
@@ -166,7 +231,10 @@ mod tests {
         let spans = spans_from_events(&events).unwrap();
         let report = work_time(&spans, BASE_MS, BASE_MS + WINDOW, &Filter::default());
         assert_eq!(report.total_ms, 90 * MIN);
-        assert_eq!(outcomes(&events, BASE_MS, BASE_MS + WINDOW).accepted_outcomes, 1);
+        assert_eq!(
+            outcomes(&events, BASE_MS, BASE_MS + WINDOW).accepted_outcomes,
+            1
+        );
     }
 
     #[test]
@@ -176,7 +244,10 @@ mod tests {
         let report = work_time(&spans, BASE_MS, BASE_MS + WINDOW, &Filter::default());
         assert_eq!(report.total_ms, 100 * MIN);
         assert_eq!(report.per_pc.len(), 3);
-        assert_eq!(outcomes(&events, BASE_MS, BASE_MS + WINDOW).accepted_outcomes, 3);
+        assert_eq!(
+            outcomes(&events, BASE_MS, BASE_MS + WINDOW).accepted_outcomes,
+            3
+        );
         let bars = trend(&spans, BASE_MS, BASE_MS + WINDOW, Bucket::Hour);
         assert_eq!(bars.iter().map(|b| b.total_ms).sum::<i64>(), 100 * MIN);
     }
@@ -192,7 +263,11 @@ mod tests {
         assert_eq!(aw.unobserved_ms, 90 * MIN);
         let spans = spans_from_events(&events).unwrap();
         let report = work_time(&spans, BASE_MS, BASE_MS + WINDOW, &Filter::default());
-        assert_eq!(report.total_ms, 70 * MIN, "offline and unobserved time is never work");
+        assert_eq!(
+            report.total_ms,
+            70 * MIN,
+            "offline and unobserved time is never work"
+        );
     }
 
     #[test]
@@ -203,7 +278,12 @@ mod tests {
         let summary = outcomes(&events, BASE_MS, BASE_MS + WINDOW);
         assert_eq!(summary.reported, 1);
         assert_eq!(summary.accepted_outcomes, 0);
-        let cov = coverage(&events, (BASE_MS, BASE_MS + WINDOW), &["asus".to_string()], &[]);
+        let cov = coverage(
+            &events,
+            (BASE_MS, BASE_MS + WINDOW),
+            &["asus".to_string()],
+            &[],
+        );
         assert_eq!(cov[0].observed_ms, 0);
         assert_eq!(cov[0].unobserved_ms, WINDOW);
     }
@@ -254,8 +334,15 @@ mod tests {
         let unique = journal.events();
         let spans = spans_from_events(&unique).unwrap();
         let report = work_time(&spans, BASE_MS, BASE_MS + WINDOW, &Filter::default());
-        assert_eq!(report.total_ms, 90 * MIN, "replay must not inflate work time");
-        assert_eq!(outcomes(&unique, BASE_MS, BASE_MS + WINDOW).accepted_outcomes, 1);
+        assert_eq!(
+            report.total_ms,
+            90 * MIN,
+            "replay must not inflate work time"
+        );
+        assert_eq!(
+            outcomes(&unique, BASE_MS, BASE_MS + WINDOW).accepted_outcomes,
+            1
+        );
         assert!(journal.gaps().is_empty());
         assert!(journal.skewed().is_empty());
     }

@@ -446,12 +446,18 @@ fn scan_desktop(
     }
 }
 
+fn path_base(path: &str) -> &str {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if name.len() == 2 && name.ends_with(':') {
+        ""
+    } else {
+        name
+    }
+}
+
 fn project_name(path: &str, dir: &Path) -> String {
-    let base = Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .trim();
+    let base = path_base(path);
     let looks_id = base.is_empty()
         || base.len() == 36
         || (base.len() >= 32 && base.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
@@ -794,12 +800,12 @@ fn scan_cli(cli_home: &Path, data: &mut FreebuffQueueData) {
             let project = if cwd.trim().is_empty() {
                 project_name.clone()
             } else {
-                Path::new(&cwd)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.to_string())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| project_name.clone())
+                let base = path_base(&cwd);
+                if base.is_empty() {
+                    project_name.clone()
+                } else {
+                    base.to_string()
+                }
             };
 
             let output_kind = run

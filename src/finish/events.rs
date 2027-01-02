@@ -175,9 +175,13 @@ impl std::fmt::Display for EventError {
             Self::SchemaVersion(v) => write!(f, "unsupported event schema version {v}"),
             Self::MissingField(name) => write!(f, "event field {name} is required"),
             Self::NegativeSpan(ms) => write!(f, "negative span refused ({ms} ms)"),
-            Self::SpanOnNonWork(k) => write!(f, "span_ms only belongs on work events, got {}", k.as_str()),
+            Self::SpanOnNonWork(k) => {
+                write!(f, "span_ms only belongs on work events, got {}", k.as_str())
+            }
             Self::MissingSpan => write!(f, "work event needs span_ms"),
-            Self::EvidenceOutsideRoot(p) => write!(f, "evidence path outside the allowed root: {p}"),
+            Self::EvidenceOutsideRoot(p) => {
+                write!(f, "evidence path outside the allowed root: {p}")
+            }
             Self::ZeroTime => write!(f, "occurrence and observation time are required"),
             Self::Db(message) => write!(f, "journal database error: {message}"),
         }
@@ -197,8 +201,8 @@ pub fn evidence_allowed(root: Option<&Path>, evidence: &str) -> bool {
         return false;
     }
     let bytes = text.as_bytes();
-    let absolute = text.starts_with('/') || text.starts_with('\\')
-        || (bytes.len() >= 2 && bytes[1] == b':');
+    let absolute =
+        text.starts_with('/') || text.starts_with('\\') || (bytes.len() >= 2 && bytes[1] == b':');
     let rel = Path::new(text);
     if absolute {
         let Some(root) = root else { return false };
@@ -210,8 +214,7 @@ pub fn evidence_allowed(root: Option<&Path>, evidence: &str) -> bool {
         let root_norm: Vec<Component<'_>> = root.components().collect();
         return norm.len() >= root_norm.len() && norm[..root_norm.len()] == root_norm[..];
     }
-    rel.components()
-        .all(|c| matches!(c, Component::Normal(_)))
+    rel.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Strip control characters, collapse spaces and redact paths, emails and
@@ -288,10 +291,10 @@ impl Event {
             (false, Some(_)) => return Err(EventError::SpanOnNonWork(self.kind)),
             _ => {}
         }
-        if let Some(evidence) = &self.evidence {
-            if !evidence_allowed(root, evidence) {
-                return Err(EventError::EvidenceOutsideRoot(evidence.clone()));
-            }
+        if let Some(evidence) = &self.evidence
+            && !evidence_allowed(root, evidence)
+        {
+            return Err(EventError::EvidenceOutsideRoot(evidence.clone()));
         }
         Ok(())
     }
@@ -390,14 +393,22 @@ impl Journal {
 
     /// Store one event. Duplicates and repeated accepted outcomes are kept out
     /// of totals. The summary is redacted and the evidence path is checked.
-    pub fn record(&mut self, event: &Event, root: Option<&Path>) -> Result<RecordOutcome, EventError> {
+    pub fn record(
+        &mut self,
+        event: &Event,
+        root: Option<&Path>,
+    ) -> Result<RecordOutcome, EventError> {
         event.validate(root)?;
-        if event.kind == EventKind::Accepted && event.outcome_id.as_deref().unwrap_or("").is_empty() {
+        if event.kind == EventKind::Accepted && event.outcome_id.as_deref().unwrap_or("").is_empty()
+        {
             return Err(EventError::MissingField("outcome_id"));
         }
         let summary = redact_summary(&event.summary);
         let skew = (event.observed_at - event.occurred_at).abs() > CLOCK_SKEW_LIMIT_MS;
-        let tx = self.conn.transaction().map_err(|e| EventError::Db(e.to_string()))?;
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| EventError::Db(e.to_string()))?;
         let inserted = tx
             .execute(
                 "INSERT OR IGNORE INTO events (origin, sequence, outcome_id, pc, project, ticket, run, attempt,
@@ -442,11 +453,11 @@ impl Journal {
                     params![event.origin, event.sequence as i64],
                 )
                 .map_err(|e| EventError::Db(e.to_string()))?;
-                tx.commit()                .map_err(|e| EventError::Db(e.to_string()))?;
+                tx.commit().map_err(|e| EventError::Db(e.to_string()))?;
                 return Ok(RecordOutcome::DuplicateOutcome);
             }
         }
-        tx.commit()                .map_err(|e| EventError::Db(e.to_string()))?;
+        tx.commit().map_err(|e| EventError::Db(e.to_string()))?;
         Ok(RecordOutcome::Stored)
     }
 
@@ -492,7 +503,8 @@ impl Journal {
                 observed_at: row.get(11)?,
                 span_ms: row.get(12)?,
                 evidence: row.get(13)?,
-                coverage: CoverageQuality::parse(&coverage_text).unwrap_or(CoverageQuality::Observed),
+                coverage: CoverageQuality::parse(&coverage_text)
+                    .unwrap_or(CoverageQuality::Observed),
                 summary: row.get(15)?,
             })
         }) else {
@@ -513,7 +525,11 @@ impl Journal {
             return out;
         };
         let Ok(rows) = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, i64>(2)?,
+            ))
         }) else {
             return out;
         };
@@ -528,15 +544,16 @@ impl Journal {
         let mut out = Vec::new();
         let mut last: Option<(String, u64)> = None;
         for ev in self.events() {
-            if let Some((origin, prev)) = &last {
-                if *origin == ev.origin && ev.sequence > prev + 1 {
-                    out.push(Gap {
-                        origin: ev.origin.clone(),
-                        after: *prev,
-                        before: ev.sequence,
-                        missing: ev.sequence - prev - 1,
-                    });
-                }
+            if let Some((origin, prev)) = &last
+                && *origin == ev.origin
+                && ev.sequence > prev + 1
+            {
+                out.push(Gap {
+                    origin: ev.origin.clone(),
+                    after: *prev,
+                    before: ev.sequence,
+                    missing: ev.sequence - prev - 1,
+                });
             }
             last = Some((ev.origin.clone(), ev.sequence));
         }
@@ -570,7 +587,11 @@ impl Journal {
         let detail_cutoff = now_ms - DETAIL_RETENTION_DAYS * DAY_MS;
         let aggregate_cutoff_day = utc_day(now_ms - AGGREGATE_RETENTION_DAYS * DAY_MS);
         let mut report = RetentionReport::default();
-        let old: Vec<Event> = self.events().into_iter().filter(|e| e.observed_at < detail_cutoff).collect();
+        let old: Vec<Event> = self
+            .events()
+            .into_iter()
+            .filter(|e| e.observed_at < detail_cutoff)
+            .collect();
         let tx = self.conn.transaction()?;
         for ev in &old {
             if ev.kind == EventKind::Accepted {
@@ -586,7 +607,14 @@ impl Journal {
                     let day = utc_day(cursor);
                     let day_end = (day + 1) * DAY_MS;
                     let chunk = left.min(day_end - cursor).max(1);
-                    upsert_aggregate(&tx, day, &ev.pc, ev.project.as_deref().unwrap_or(""), 0, chunk)?;
+                    upsert_aggregate(
+                        &tx,
+                        day,
+                        &ev.pc,
+                        ev.project.as_deref().unwrap_or(""),
+                        0,
+                        chunk,
+                    )?;
                     report.rolled_work_ms += chunk;
                     left -= chunk;
                     cursor += chunk;
@@ -600,7 +628,10 @@ impl Journal {
             )?;
             report.deleted_events += 1;
         }
-        let removed = tx.execute("DELETE FROM aggregates WHERE day < ?1", params![aggregate_cutoff_day])?;
+        let removed = tx.execute(
+            "DELETE FROM aggregates WHERE day < ?1",
+            params![aggregate_cutoff_day],
+        )?;
         report.deleted_aggregate_days = removed as u64;
         tx.commit()?;
         Ok(report)
@@ -645,10 +676,21 @@ pub fn migrate_legacy_row(row: &Value, origin: &str, sequence: u64) -> Result<Ev
     if pc.is_empty() {
         return Err(EventError::MissingField("pc"));
     }
-    let state = row.get("state").and_then(Value::as_str).unwrap_or("reported").to_ascii_lowercase();
-    let start = row.get("start_ms").and_then(Value::as_i64).or_else(|| row.get("end_ms").and_then(Value::as_i64)).unwrap_or(0);
+    let state = row
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("reported")
+        .to_ascii_lowercase();
+    let start = row
+        .get("start_ms")
+        .and_then(Value::as_i64)
+        .or_else(|| row.get("end_ms").and_then(Value::as_i64))
+        .unwrap_or(0);
     let end = row.get("end_ms").and_then(Value::as_i64).unwrap_or(start);
-    let observed = row.get("observed_ms").and_then(Value::as_i64).unwrap_or(if end > 0 { end } else { start });
+    let observed = row
+        .get("observed_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(if end > 0 { end } else { start });
     let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_string);
     let (kind, span_ms, occurred_at) = match state.as_str() {
         "working" | "in_progress" | "running" | "verified" | "work" => {
@@ -680,7 +722,11 @@ pub fn migrate_legacy_row(row: &Value, origin: &str, sequence: u64) -> Result<Ev
         observed_at: observed,
         span_ms,
         evidence: text("evidence"),
-        coverage: if state == "verified" { CoverageQuality::Verified } else { CoverageQuality::Observed },
+        coverage: if state == "verified" {
+            CoverageQuality::Verified
+        } else {
+            CoverageQuality::Observed
+        },
         summary: text("summary").unwrap_or_else(|| format!("legacy {state}")),
     })
 }
@@ -714,7 +760,10 @@ mod tests {
         let mut copy = e.clone();
         copy.origin = "mirror-aw".into();
         copy.sequence = 9;
-        assert_eq!(journal.record(&copy, None).unwrap(), RecordOutcome::DuplicateOutcome);
+        assert_eq!(
+            journal.record(&copy, None).unwrap(),
+            RecordOutcome::DuplicateOutcome
+        );
         assert_eq!(journal.event_count(), 1);
         assert_eq!(journal.outcome_count(), 1);
     }
@@ -730,7 +779,10 @@ mod tests {
         e.kind = EventKind::Work;
         e.span_ms = Some(1000);
         e.evidence = Some("../../etc/passwd".into());
-        assert!(matches!(journal.record(&e, None), Err(EventError::EvidenceOutsideRoot(_))));
+        assert!(matches!(
+            journal.record(&e, None),
+            Err(EventError::EvidenceOutsideRoot(_))
+        ));
         assert_eq!(journal.event_count(), 0);
     }
 
@@ -817,7 +869,11 @@ mod tests {
         assert_eq!(ev.span_ms, Some(60000));
         assert_eq!(ev.sequence, 7);
         assert_eq!(ev.schema, SCHEMA_VERSION);
-        let bad = serde_json::json!({"pc": "asus", "state": "working", "start_ms": 5000, "end_ms": 4000});
-        assert_eq!(migrate_legacy_row(&bad, "legacy-asus", 8), Err(EventError::NegativeSpan(-1000)));
+        let bad =
+            serde_json::json!({"pc": "asus", "state": "working", "start_ms": 5000, "end_ms": 4000});
+        assert_eq!(
+            migrate_legacy_row(&bad, "legacy-asus", 8),
+            Err(EventError::NegativeSpan(-1000))
+        );
     }
 }

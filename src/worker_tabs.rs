@@ -600,6 +600,7 @@ pub fn focus_worker_tab(root: &Path, card: &str) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = index;
         let out = tmux(&tmux_focus_args(SESSION, card))?;
         if out.status.success() {
             Ok(())
@@ -765,7 +766,18 @@ fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: signal 0 only checks that the pid exists.
-        unsafe { libc::kill(pid as i32, 0) == 0 }
+        if unsafe { libc::kill(pid as i32, 0) } != 0 {
+            return false;
+        }
+        if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some(end) = stat.rfind(')')
+        {
+            let state = stat[end + 1..].split_whitespace().next().unwrap_or("");
+            if state == "Z" || state == "X" {
+                return false;
+            }
+        }
+        true
     }
     #[cfg(windows)]
     {

@@ -7,6 +7,10 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
+fn canon_folder(path: &std::path::Path) -> String {
+    crate::platform::strip_win_prefix_str(&std::fs::canonicalize(path).unwrap().to_string_lossy())
+}
+
 fn acc(slot: usize, name: &str, live: bool, working: bool) -> RouteAccount {
     RouteAccount {
         slot,
@@ -3010,6 +3014,7 @@ fn goal_project_creates_folder_map_build_and_plan_task() {
     assert_eq!(out["ok"], true, "{out}");
     let path = root.join("goal-demo");
     let folder = path.to_string_lossy().to_string();
+    let folder_canon = canon_folder(&path);
     assert_eq!(out["name"], "goal-demo");
     assert_eq!(out["path"], folder.as_str());
     assert!(path.is_dir());
@@ -3023,17 +3028,17 @@ fn goal_project_creates_folder_map_build_and_plan_task() {
     let bid = out["build"]["id"].as_str().unwrap().to_string();
     let tid = out["task"]["id"].as_str().unwrap().to_string();
     assert_eq!(out["build"]["phase"], "plan");
-    assert_eq!(out["build"]["folder"], folder.as_str());
+    assert_eq!(out["build"]["folder"], folder_canon.as_str());
     assert_eq!(out["build"]["project"], "goal-demo");
     assert_eq!(out["task"]["stage"], "plan");
     assert_eq!(out["task"]["status"], "pending");
     assert_eq!(out["task"]["build_id"], bid.as_str());
-    assert_eq!(out["task"]["folder"], folder.as_str());
+    assert_eq!(out["task"]["folder"], folder_canon.as_str());
     let builds = crate::build::list(None);
     assert!(
         builds
             .iter()
-            .any(|b| b.id == bid && b.folder == folder && b.phase == "plan"),
+            .any(|b| b.id == bid && b.folder == folder_canon && b.phase == "plan"),
         "{builds:?}"
     );
     let tasks = crate::autopilot::list(None, None);
@@ -3042,7 +3047,7 @@ fn goal_project_creates_folder_map_build_and_plan_task() {
             && t.stage == "plan"
             && t.status == "pending"
             && t.build_id == bid
-            && t.folder == folder),
+            && t.folder == folder_canon),
         "{tasks:?}"
     );
 
@@ -3203,10 +3208,11 @@ fn goal_templates_save_list_build_and_apply() {
     let bid = out["build"]["id"].as_str().unwrap().to_string();
     let plan_id = out["task"]["id"].as_str().unwrap().to_string();
     let folder = root.join("tpl-demo").to_string_lossy().to_string();
+    let folder_canon = canon_folder(&root.join("tpl-demo"));
     assert_eq!(out["path"], folder.as_str());
     assert_eq!(out["build"]["phase"], "plan");
     assert_eq!(out["build"]["project"], "tpl-demo");
-    assert_eq!(out["build"]["folder"], folder.as_str());
+    assert_eq!(out["build"]["folder"], folder_canon.as_str());
     assert!(
         out["build"]["goal"]
             .as_str()
@@ -3226,7 +3232,7 @@ fn goal_templates_save_list_build_and_apply() {
         assert_eq!(task.title.as_str(), want);
         assert_eq!(task.status, "pending");
         assert_eq!(task.project, "tpl-demo");
-        assert_eq!(task.folder, folder);
+        assert_eq!(task.folder, folder_canon);
         assert!(
             task.source.starts_with("goal-template:notes-app:"),
             "{task:?}"
