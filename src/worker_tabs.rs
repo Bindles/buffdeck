@@ -591,12 +591,12 @@ pub fn open_worker_tab(
 pub fn focus_worker_tab(root: &Path, card: &str) -> Result<(), String> {
     let live = live_workers(root);
     let local: Vec<&WorkerTab> = live.iter().filter(|w| w.local_running()).collect();
-    let Some(index) = local.iter().position(|w| w.card == card) else {
+    let Some(_index) = local.iter().position(|w| w.card == card) else {
         return Err(format!("no live tab for card {card}"));
     };
     #[cfg(windows)]
     {
-        launch_wt(&wt_focus_tab_args(WINDOW, index), false)
+        launch_wt(&wt_focus_tab_args(WINDOW, _index), false)
     }
     #[cfg(not(windows))]
     {
@@ -765,7 +765,19 @@ fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: signal 0 only checks that the pid exists.
-        unsafe { libc::kill(pid as i32, 0) == 0 }
+        if unsafe { libc::kill(pid as i32, 0) != 0 } {
+            return false;
+        }
+        // A zombie still answers signal 0; on Linux it has already ended.
+        let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit(')')
+                    .next()
+                    .and_then(|rest| rest.split_whitespace().next().map(str::to_string))
+            })
+            .is_some_and(|state| state == "Z");
+        !zombie
     }
     #[cfg(windows)]
     {
