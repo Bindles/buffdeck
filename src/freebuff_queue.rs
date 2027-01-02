@@ -447,11 +447,14 @@ fn scan_desktop(
 }
 
 fn project_name(path: &str, dir: &Path) -> String {
-    let base = Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .trim();
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+    let base = if name.len() == 2 && name.ends_with(':') {
+        ""
+    } else {
+        name
+    }
+    .trim();
     let looks_id = base.is_empty()
         || base.len() == 36
         || (base.len() >= 32 && base.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
