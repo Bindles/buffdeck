@@ -291,10 +291,10 @@ impl Event {
             (false, Some(_)) => return Err(EventError::SpanOnNonWork(self.kind)),
             _ => {}
         }
-        if let Some(evidence) = &self.evidence {
-            if !evidence_allowed(root, evidence) {
-                return Err(EventError::EvidenceOutsideRoot(evidence.clone()));
-            }
+        if let Some(evidence) = &self.evidence
+            && !evidence_allowed(root, evidence)
+        {
+            return Err(EventError::EvidenceOutsideRoot(evidence.clone()));
         }
         Ok(())
     }
@@ -544,15 +544,16 @@ impl Journal {
         let mut out = Vec::new();
         let mut last: Option<(String, u64)> = None;
         for ev in self.events() {
-            if let Some((origin, prev)) = &last {
-                if *origin == ev.origin && ev.sequence > prev + 1 {
-                    out.push(Gap {
-                        origin: ev.origin.clone(),
-                        after: *prev,
-                        before: ev.sequence,
-                        missing: ev.sequence - prev - 1,
-                    });
-                }
+            if let Some((origin, prev)) = &last
+                && *origin == ev.origin
+                && ev.sequence > prev + 1
+            {
+                out.push(Gap {
+                    origin: ev.origin.clone(),
+                    after: *prev,
+                    before: ev.sequence,
+                    missing: ev.sequence - prev - 1,
+                });
             }
             last = Some((ev.origin.clone(), ev.sequence));
         }

@@ -117,7 +117,9 @@ pub fn three_pc() -> Vec<Event> {
 }
 
 /// Offline scenario: AW goes offline for 20 minutes inside the window.
-pub fn offline_scenario() -> (Vec<Event>, Vec<(String, (i64, i64))>) {
+pub type OfflineScenario = (Vec<Event>, Vec<(String, (i64, i64))>);
+
+pub fn offline_scenario() -> OfflineScenario {
     let mut events = vec![
         work("asus", "buffdeck", BASE_MS, 60, CoverageQuality::Verified),
         work("aw", "flock", BASE_MS, 10, CoverageQuality::Observed),

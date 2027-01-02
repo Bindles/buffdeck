@@ -378,24 +378,17 @@ pub fn check_pc(
             ));
         }
 
-        if req.work_class.is_write() {
-            if let Some(home) = &req.home_pc {
-                if home != &pc.machine_id {
-                    out.push(Rejection::new(
-
-                        "not_project_home",
-
-                        format!(
-
-                            "project {} stays at home {}; {} cannot write it without an approved move",
-
-                            project, home, pc.alias
-
-                        ),
-
-                    ));
-                }
-            }
+        if req.work_class.is_write()
+            && let Some(home) = &req.home_pc
+            && home != &pc.machine_id
+        {
+            out.push(Rejection::new(
+                "not_project_home",
+                format!(
+                    "project {} stays at home {}; {} cannot write it without an approved move",
+                    project, home, pc.alias
+                ),
+            ));
         }
     }
 
@@ -702,13 +695,13 @@ fn route_for(pc: &PcInventory, req: &PlacementRequest) -> Route {
 
     let mut notes = Vec::new();
 
-    if let Some(provider) = &req.provider {
-        if pc.quotas.get(provider) == Some(&QuotaState::Unknown) {
-            notes.push(format!(
-                "{} quota is unknown: permitted zero-price readiness check only, no budget assumed",
-                provider
-            ));
-        }
+    if let Some(provider) = &req.provider
+        && pc.quotas.get(provider) == Some(&QuotaState::Unknown)
+    {
+        notes.push(format!(
+            "{} quota is unknown: permitted zero-price readiness check only, no budget assumed",
+            provider
+        ));
     }
 
     Route {
@@ -756,7 +749,7 @@ fn retry_trigger(pcs: &[PcInventory], rejected: &[RejectedPc]) -> Option<String>
     }
 }
 
-fn sorted_pcs<'a>(pcs: &'a [PcInventory]) -> Vec<&'a PcInventory> {
+fn sorted_pcs(pcs: &[PcInventory]) -> Vec<&PcInventory> {
     let mut v: Vec<&PcInventory> = pcs.iter().collect();
 
     v.sort_by(|a, b| a.machine_id.cmp(&b.machine_id));
@@ -874,6 +867,7 @@ pub fn plan_batch(
 
     let mut cur: Vec<Option<usize>> = vec![None; reqs.len()];
 
+    #[allow(clippy::too_many_arguments)]
     fn rec(
         ri: usize,
 
@@ -2509,7 +2503,7 @@ mod tests {
 
         assert!(err.contains("no longer eligible"), "{}", err);
 
-        assert!(book.by_request.get("j2").is_none());
+        assert!(!book.by_request.contains_key("j2"));
     }
 
     #[test]

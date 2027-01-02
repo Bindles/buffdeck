@@ -1,3 +1,4 @@
+#![allow(clippy::missing_const_for_thread_local)] // thread_local! macro has no const-keyword form in this edition; initializers already use const {}
 mod a2a;
 mod account_limits;
 mod account_projects;
