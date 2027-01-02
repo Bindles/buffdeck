@@ -195,6 +195,7 @@ pub struct NoticeToastView {
     last_tick_ms: i64,
     last_placed_cards: usize,
     last_visible: bool,
+    #[cfg(windows)]
     attach_logged: bool,
     /// Linux toast window handle while a card is active. Opened on demand and
     /// closed when idle so no window maps at boot or takes focus.
@@ -216,6 +217,7 @@ impl NoticeToastView {
             last_tick_ms: 0,
             last_placed_cards: usize::MAX,
             last_visible: false,
+            #[cfg(windows)]
             attach_logged: false,
             window: None,
             opening: false,
@@ -275,29 +277,35 @@ impl NoticeToastView {
         .detach();
     }
 
-    #[cfg(windows)]
     fn attach_window(&mut self) {
-        let hwnd = win::find_toast_window();
-        if hwnd == 0 {
-            return;
-        }
-        win::configure(hwnd);
-        self.hwnd = hwnd;
-        self.last_placed_cards = usize::MAX;
-        self.last_visible = false;
-        if !self.attach_logged {
-            self.attach_logged = true;
-            crate::log::log_line(
-                crate::log::Level::Info,
-                "notice",
-                "drawn toast window ready (no focus, click-through, topmost)",
-            );
+        #[cfg(windows)]
+        {
+            let hwnd = win::find_toast_window();
+            if hwnd == 0 {
+                return;
+            }
+            win::configure(hwnd);
+            self.hwnd = hwnd;
+            self.last_placed_cards = usize::MAX;
+            self.last_visible = false;
+            if !self.attach_logged {
+                self.attach_logged = true;
+                crate::log::log_line(
+                    crate::log::Level::Info,
+                    "notice",
+                    "drawn toast window ready (no focus, click-through, topmost)",
+                );
+            }
         }
     }
 
-    #[cfg(windows)]
     fn place_native_window(&mut self, cards: usize, want_visible: bool) {
-        win::place(self.hwnd, cards, want_visible);
+        #[cfg(windows)]
+        {
+            win::place(self.hwnd, cards, want_visible);
+        }
+        #[cfg(not(windows))]
+        let _ = (cards, want_visible);
     }
 
     /// Linux: open the toast window only when a card is active, already
