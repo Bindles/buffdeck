@@ -1906,68 +1906,56 @@ mod tests {
 
     #[test]
     fn chart_has_24_buckets_with_todays_done_rows_only() {
-        let now = crate::util::now_ms();
-        let today = Local
-            .timestamp_millis_opt(now)
+        let base = Local
+            .with_ymd_and_hms(2026, 6, 15, 18, 30, 0)
             .single()
-            .unwrap()
-            .date_naive();
-        let yesterday = today
-            .pred_opt()
-            .unwrap()
-            .and_hms_opt(14, 0, 0)
-            .unwrap()
-            .and_local_timezone(Local)
-            .single()
-            .unwrap()
+            .expect("fixed local base time")
             .timestamp_millis();
-        // Pick two fixed hours that are already past today so the test is
-        // stable at any clock time.
-        let now_hm = {
-            use chrono::Timelike;
-            let n = Local.timestamp_millis_opt(now).single().unwrap();
-            n.hour()
-        };
+        let yesterday = Local
+            .with_ymd_and_hms(2026, 6, 14, 14, 0, 0)
+            .single()
+            .expect("fixed local yesterday time")
+            .timestamp_millis();
         let h1 = 0u32;
-        let h2 = now_hm.saturating_sub(1);
+        let h2 = 17u32;
         let rows = vec![
             row(
                 "a",
                 "chat",
                 "ASUS",
                 "done",
-                &since_text(Some(today_at(now, h1, 0)), now),
+                &since_text(Some(today_at(base, h1, 0)), base),
             ),
             row(
                 "b",
                 "chat",
                 "ASUS",
                 "done",
-                &since_text(Some(today_at(now, h2, 0)), now),
+                &since_text(Some(today_at(base, h2, 0)), base),
             ),
             row(
                 "c",
                 "chat",
                 "ASUS",
                 "done",
-                &since_text(Some(today_at(now, h2, 1)), now),
+                &since_text(Some(today_at(base, h2, 1)), base),
             ),
             row(
                 "old",
                 "chat",
                 "ASUS",
                 "done",
-                &since_text(Some(yesterday), now),
+                &since_text(Some(yesterday), base),
             ),
             row("w", "lane", "ASUS", "working", "00:00"),
         ];
-        let chart = chart_from_rows(&rows, now);
+        let chart = chart_from_rows(&rows, base);
         assert_eq!(chart.len(), CHART_HOURS);
-        assert_eq!(chart[0], 1 + if h2 == 0 { 2 } else { 0 });
-        assert_eq!(chart[h2 as usize], if h2 == 0 { chart[0] } else { 2 });
+        assert_eq!(chart[h1 as usize], 1);
+        assert_eq!(chart[h2 as usize], 2);
         let total: u32 = chart.iter().sum();
         assert_eq!(total, 3, "only today's done rows: {chart:?}");
-        assert_eq!(total, counts_from_rows(&rows, now).done_today);
+        assert_eq!(total, counts_from_rows(&rows, base).done_today);
         assert_eq!(
             chart[14], 0,
             "yesterday's 14:00 completion is not in today's chart"
