@@ -65,6 +65,14 @@ impl AppView {
             self.workers_refresh_ms = now;
             dirty = true;
         }
+        // AGENTS (folded agent view) refreshes its snapshot every 2 s while open.
+        if self.settings.one_ui
+            && self.one.screen == crate::views_one::OneScreen::Agents
+            && (self.drive_refresh_ms == 0 || now.saturating_sub(self.drive_refresh_ms) >= 2000)
+        {
+            self.drive_refresh_ms = now;
+            dirty = true;
+        }
         // PC STATUS on TEAM reads small beat files only while that screen is open.
         if self.settings.one_ui && self.one.screen == crate::views_one::OneScreen::Team {
             // Crown flash and rainbow row text repaint on the fast tick;

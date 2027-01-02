@@ -66,6 +66,38 @@ Loop-folder commands (work with BuffDeck open or closed): `refresh`,
 - `buffdeck-msg ctl "show agents"` — open the AGENTS screen in the running app (`ok: view changed: HOME -> AGENTS`).
 - `buffdeck-msg ctl agents` or `agents --json` — the P3 lane stats the board shows.
 
+## Folded agent view in the app (2 January 2027)
+
+The AGENTS screen in the ONE layout is now the folded agent view, built from
+BuffDeck's own snapshot and doors (not the Python page on port 8797). It opens
+from the rail, HOME's Agents link or `buffdeck-msg ctl "show agents"`.
+
+- **Top to bottom**: result line when an action just ran; **Needs queue** with
+the exact question, source, sender, `waited`, options / `Write reply` /
+read-only reason; **Agents** summary with Working, Waiting, Stale, Off and
+Unknown (all `Unknown` when no real observation exists, `Reading agents…`
+before the first snapshot); then one card per PC in desk order (ASUS, AW,
+Legion, others), each with one PC line and its agent rows.
+- **Rows**: one row per agent with state pill, name, `kind · detail · since`,
+right-side age or `last seen <since>` for stale rows, and the last line with
+its source tag (`cli-chat`, `chat-title`, `lane-state`, `side-agent-log`, ...).
+Desktop chats keep no message text: the row shows the detail in muted text.
+- **Row detail**: click a row (or Enter) to open inline Name, Detail, Since,
+State file, Last line and Job or file. Chat rows get the send box (`chat-send`
+door, one confirm retry when `needs_confirm` is true); a running side agent
+gets two-step `Stop…` → `Stop now` (`side_agents::stop`). Refusals show as
+returned. Keys: `Esc` cancels confirm/composer or closes detail, `r` refreshes
+now; rows refresh every 2 s while AGENTS is open.
+- **Answers**: option buttons use `needs_answer_by_id`; `Write reply` appears
+only when the item takes typed text; read-only items show why and no reply
+path. The view never edits a source file.
+- **Missing data**: no `agents.json` or no observations shows Unknown counts
+and an unknown-sources line; a missing needs read shows `Reading questions…`;
+a confirmed empty queue says `Nothing needs you`. Nothing is ever shown as 0
+when its source is missing.
+- **Debug open**: `BUFFDECK_DEV_AGENT_VIEW=1` starts a debug build on AGENTS.
+Pictures: `docs/screens/agentview-fold/`.
+
 ## Start and stop side agents (`ctl agents start`, `ctl agents stop`)
 
 - `buffdeck-msg ctl agents start <lane> <job-file>` — start one hidden side agent for a job file. The lane is a worker lane name: `kilo` (the free Kilo CLI lane) is the startable lane on this PC; it runs `kilo run --model kilo/kilo-auto/free <prompt>` with no window and no `--auto`, so the job cannot change files without approval. The job file is the same one `workers send` reads (JSON `title`/`folder`/`prompt`, or plain text: first line title, full text prompt). Answer: `ok: started kilo-1 · Kilo · "<job title>" · pid 1234 · hidden · side agents up: 0 -> 1 · log <path>`. One run per lane at a time: a lane that is busy gets `fail: lane Kilo is busy: side agent kilo-1 is up ("<title>") · stop it first: buffdeck-msg ctl agents stop kilo-1`. A freecode lane (`j-22`), a PC lane (`asus`), a Freebuff chat or an unknown name each get `fail: <reason>` and nothing is started. `agents start` is under a second.

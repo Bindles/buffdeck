@@ -19,6 +19,8 @@ pub(crate) mod style;
 use style::{
     BODY, CARD, CONTROL, HEADING, LG, LINE, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal,
 };
+pub mod agent_drive;
+#[allow(dead_code)]
 pub mod agents;
 pub mod factories;
 pub mod fallback;
@@ -217,6 +219,8 @@ pub struct OneUi {
     pub flock_return: OneScreen,
     /// Project root whose `Runs on <PC>` chip menu is open.
     pub factory_menu_root: Option<String>,
+    /// Folded agent view state (stop confirm, reply composer, last result).
+    pub drive: agent_drive::AgentDriveUi,
 }
 
 impl Default for OneUi {
@@ -231,6 +235,7 @@ impl Default for OneUi {
             flock_live: false,
             flock_return: OneScreen::Home,
             factory_menu_root: None,
+            drive: agent_drive::AgentDriveUi::default(),
         }
     }
 }
@@ -1188,6 +1193,17 @@ impl AppView {
             self.workers_send_to = None;
             self.workers_draft.clear();
         }
+        if self.one.screen != OneScreen::Agents
+            && (self.one.drive.stop_confirm.is_some()
+                || self.one.drive.answer_to.is_some()
+                || self.one.drive.send_to.is_some())
+        {
+            self.one.drive.stop_confirm = None;
+            self.one.drive.answer_to = None;
+            self.one.drive.send_to = None;
+            self.clear_input("avsend");
+            self.clear_input("avneed");
+        }
         if matches!(self.one.screen, OneScreen::Home | OneScreen::Team)
             && !self.settings.reduce_motion
             && self.dashboard.pcs.iter().any(|r| r.leader || r.rainbow)
@@ -1199,7 +1215,7 @@ impl AppView {
             OneScreen::Home => self.render_one_home(window, cx),
             OneScreen::Board => self.render_one_board(window, cx),
             OneScreen::Team => self.render_one_team(window, cx),
-            OneScreen::Agents => self.render_one_agents(window, cx),
+            OneScreen::Agents => self.render_one_agent_drive(window, cx),
             OneScreen::Workers => self.render_one_workers(cx),
             OneScreen::Settings => self.render_one_settings(cx),
         }

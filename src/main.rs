@@ -2,6 +2,7 @@ mod a2a;
 mod account_limits;
 mod account_projects;
 mod actions;
+mod agent_drive;
 mod agent_mesh;
 mod agent_stats;
 mod agent_view;

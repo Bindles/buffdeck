@@ -288,6 +288,7 @@ impl AppView {
             needs_answer_to: None,
             needs_answer_draft: String::new(),
             workers_refresh_ms: 0,
+            drive_refresh_ms: 0,
             pc_status_refresh_ms: 0,
             agents_state_text: String::new(),
             agent_view_text: String::new(),
@@ -428,6 +429,11 @@ impl AppView {
             if std::env::var("BUFFDECK_DEV_FLOCK").ok().as_deref() == Some("1") {
                 app.one.flock_return = crate::views_one::OneScreen::Home;
                 app.one.flock_live = true;
+            }
+            // BUFFDECK_DEV_AGENT_VIEW=1 opens ONE AGENTS (the folded agent view).
+            if std::env::var("BUFFDECK_DEV_AGENT_VIEW").ok().as_deref() == Some("1") {
+                app.settings.one_ui = true;
+                app.one.screen = crate::views_one::OneScreen::Agents;
             }
             if let Ok(v) = std::env::var("BUFFDECK_DEV_THEME")
                 && !v.is_empty()

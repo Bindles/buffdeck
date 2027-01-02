@@ -436,6 +436,17 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
+        // AGENTS agent view keys: Esc cancels the confirm or composer, r refreshes.
+        if self.settings.one_ui
+            && self.one.screen == crate::views_one::OneScreen::Agents
+            && !self.palette_open
+            && !self.shortcuts_open
+            && !self.bell_open
+            && self.agent_drive_key(ks, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_shortcut(ks, window, cx) {
             cx.stop_propagation();
         }

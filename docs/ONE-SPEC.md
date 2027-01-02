@@ -1,5 +1,7 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
+**2 January 2027 · Folded agent view** — The Python agent view is now the native `AGENTS` screen beside HOME (`src/agent_drive.rs`, `src/views_one/agent_drive.rs`). It keeps the ONE shell, rail, header and Midnight cards, and reads BuffDeck's own data and control doors: needs queue on top (exact question, waited time, options and typed reply), counts that never show unknown as zero, one card per PC with one PC line and one row per agent with its last line, stale rows with `last seen`, and inline detail with send, answer and two-step stop. A missing source shows Unknown or an honest closed/empty note. The first snapshot opens in under a second. Debug hook: `BUFFDECK_DEV_AGENT_VIEW=1`. The old page on port 8797 is left as-is. Before and after pictures: `docs/screens/agentview-fold/`. The look pass can start.
+
 **31 December · [Product finish and Lead Buffy handoff](BUFFDECK-FINISH.md)** — C1–C3 implemented (Midnight, Buffy shortcut, current activity). Lead Buffy starts D1. History, routing and review remain planned.
 
 **31 December 2026 · Dashboard** Read dashboard.json schema 1 for display. Unknown counts and missing history are null. A shared recommendation requires a reply path, explicit assistance and a unique matching choice. Alex sends replies. [Data formats](LOOK.md#shared-dashboard).
@@ -1341,6 +1343,18 @@ file is now `agent_stats.json`.
 - **Saved for Astra (not built here)**: the final layout and hierarchy of the
   agent view, any new chart shape, and any board or rail redesign. This card
   keeps the ONE tokens, the current look and one small chart in the P3 shape.
+- **Folded view (2 January 2027)**: AGENTS now renders `render_one_agent_drive`
+  from `src/agent_drive.rs` + `src/views_one/agent_drive.rs`: Needs queue on
+  top, Agents summary tiles, then one card per PC (desk order) with one PC
+  line and one row per agent (state, kind/detail/since, age or `last seen`,
+  last line with its source). A selected row opens inline detail (Name,
+  Detail, Since, State file, Last line, Job or file) with the chat send box,
+  two-step Stop confirm and result line. Answer and stop use the existing
+  BuffDeck doors; stop refusal and closed-gate text are shown as returned.
+  The old `views_one/agents.rs` helpers, `agents.json`, the ctl doors and the
+  old 8797 page stay as they are. Look pass is open: the view keeps the ONE
+  tokens and Midnight colours only. Pictures in
+  `docs/screens/agentview-fold/`.
 - **Look**: ONE layout, shared style tokens and the active theme; day and
   night screenshots in `docs/screens/2026-12-25/` (`agents-view-day.png` in
   Daylight and `agents-view-night.png` in Midnight).
